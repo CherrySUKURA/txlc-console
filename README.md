@@ -26,7 +26,7 @@ TXLC Console 是一个正在开发中的**全栈 Agent 工程与项目工作台*
 
 - 已实现控制台健康检查接口 `GET /api/v1/health`。
 - 已建立初步的项目模型、名称校验和内存项目列表。
-- 已实现只读项目列表接口 `GET /api/v1/projects`，目前尚无创建项目的 HTTP 接口。
+- 已实现项目接口 `GET /api/v1/projects` 和 `POST /api/v1/projects`，支持读取和创建内存中的项目；接口仍在开发和测试中。
 - 项目数据只存在内存中，程序重启后会消失；存储方案尚未确定。
 - 目前没有可用的前端界面，服务默认只监听本机 `127.0.0.1:18001`。
 
@@ -47,7 +47,7 @@ curl http://127.0.0.1:18001/api/v1/health
 curl http://127.0.0.1:18001/api/v1/projects
 ```
 
-项目列表当前返回空数组 `[]`。在 Windows PowerShell 中，如果 `curl` 被识别为其他命令，可以使用 `curl.exe`。停止服务时，在运行服务的终端按 `Ctrl+C`。
+启动后项目列表初始为空数组 `[]`。在 Windows PowerShell 中，如果 `curl` 被识别为其他命令，可以使用 `curl.exe`。停止服务时，在运行服务的终端按 `Ctrl+C`。
 
 运行测试：
 

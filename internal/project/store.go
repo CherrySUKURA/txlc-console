@@ -1,6 +1,7 @@
 package project
 
 import (
+	"errors"
 	"sync"
 )
 
@@ -11,13 +12,24 @@ type Store struct {
 	projects []Project
 }
 
-// Add 追加一个项目；调用方目前负责校验，方法尚未检查重复 ID。
-func (store *Store) Add(newProject Project) {
+// Add 将项目加入内存列表；ID 为空或已存在时返回错误，名称由调用方校验。
+func (store *Store) Add(newProject Project) error {
 	// 写锁独占访问；defer 确保函数结束时释放锁。
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 
+	if newProject.ID == "" {
+		return errors.New("项目 ID 不能为空")
+	}
+
+	for _, existingProject := range store.projects {
+		if existingProject.ID == newProject.ID {
+			return errors.New("项目 ID 已存在")
+		}
+	}
+
 	store.projects = append(store.projects, newProject)
+	return nil
 }
 
 // List 返回项目切片的副本，调用方修改结果不会直接修改内部列表。

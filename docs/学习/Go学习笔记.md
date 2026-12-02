@@ -2,7 +2,7 @@
 
 > 结合当前项目，从基础概念到实际接口逐步整理。示例用于理解，不需要添加到现有代码。
 >
-> 当前进度：可以读取内存中的项目列表，还没有创建项目的 HTTP 接口；数据不会在重启后保留。
+> 当前进度：可以创建并读取内存中的项目；数据不会在重启后保留，接口仍在开发中。
 
 ## 完整示例如何运行
 
@@ -299,7 +299,7 @@ err := json.NewEncoder(response).Encode(projects)
 
 ## 7. 为什么限制 GET 后还要设置 `Allow`？
 
-项目列表目前只允许 GET。**检查请求**和**告诉客户端允许什么**是两件事：
+下面用一个假设“接口只允许 GET”的例子说明：**检查请求**和**告诉客户端允许什么**是两件事。项目接口目前实际上支持 GET 和 POST；健康接口只支持 GET。
 
 ```go
 if request.Method != http.MethodGet {
@@ -309,7 +309,7 @@ if request.Method != http.MethodGet {
 }
 ```
 
-假设客户端发来 `POST /api/v1/projects`：
+假设客户端对这个只支持 GET 的示例接口发送 POST：
 
 1. `request.Method` 是 `"POST"`，与 `http.MethodGet`（值为 `"GET"`）不同，进入 `if`。
 2. `Set("Allow", http.MethodGet)` 添加响应头 `Allow: GET`，告诉客户端允许的方法。它**不会**把请求变成 GET，也不会自动拦截 POST。
@@ -399,10 +399,10 @@ gofmt -l internal/project             # 只列出需要格式化的文件
 ```powershell
 curl.exe -i http://127.0.0.1:18001/api/v1/health
 curl.exe -i http://127.0.0.1:18001/api/v1/projects
-curl.exe -i -X POST http://127.0.0.1:18001/api/v1/projects
+curl.exe -i -X PUT http://127.0.0.1:18001/api/v1/projects
 ```
 
-预期分别看到健康 JSON、`[]`、405。`-i` 显示状态和响应头，`-X POST` 指定方法。服务只监听本机；用运行服务的终端按 `Ctrl+C` 停止。
+新启动时预期分别看到健康 JSON、`[]`、405。`-i` 显示状态和响应头，`-X PUT` 指定不支持的方法。项目接口也支持 POST 创建内存项目；服务只监听本机，用运行服务的终端按 `Ctrl+C` 停止。
 
 健康接口还用到：`time.Now()` 记录启动时间，`time.Since(起始时间).Seconds()` 返回经过的秒数；`runtime.Version()` 返回运行时版本。`os.LookupEnv("TXLC_CONSOLE_HOME")` 返回环境变量值和是否存在，未设置时接口的 `home` 为 `null`；读取不会创建目录。
 
@@ -430,10 +430,11 @@ first := names[0]              // [0] 按位置读取第一个元素
 ```text
 NewProject  → 创建并校验一个内存中的 Project 值
 Store.Add   → 添加到内存列表
-GET 接口    → 目前只能读取列表
+GET 接口    → 读取列表
+POST 接口   → 校验输入、生成 ID、添加到内存列表并返回项目
 ```
 
-现在还没有调用 `Store.Add` 的创建项目 HTTP 接口，也没有持久化。不要把“写好了函数”理解成“浏览器已经能创建项目”。`Store.Add` 本身目前也不会检查名称或重复 ID；直接调用它可以绕开 `NewProject`，后续需要明确并完善校验边界。
+创建接口已经调用 `Store.Add`，但数据仍未持久化，服务重启后会消失。`Store.Add` 会检查空 ID 和重复 ID，但不负责名称校验；当前 HTTP 处理函数在添加前会校验名称，校验边界仍需进一步完善。
 
 ### 编译通过与测试通过有什么区别？
 
@@ -446,3 +447,31 @@ GET 接口    → 目前只能读取列表
 终端运行的是磁盘上已保存的代码：编辑器里修改后若没有保存，运行或评审可能仍看到旧内容。`go run .` 启动 HTTP 服务后会持续占用终端和端口，用 `Ctrl+C` 停止；如果端口已被其他程序占用，新服务无法监听该端口。
 
 练习时新建的 `practice/` 也是项目目录里的文件。练习完可以自行删除，或在后续提交前用 `git status` 检查，避免无意中把它提交。不要为了练习覆盖现有的 `main.go`。
+
+## 11. 创建接口与 HTTP 测试
+
+### 请求 JSON 与项目模型
+
+创建请求中的 `name`、`description` 通过 `createProjectRequest` 接收；`Project` 还包含由后端生成的 ID。结构体标签例如 `` `json:"name"` `` 指定 JSON 字段名；字段仍需大写才能被 JSON 包访问。
+
+```go
+var input createProjectRequest
+err := json.NewDecoder(request.Body).Decode(&input)
+```
+
+`NewDecoder` 接收读取来源，`Decode(&input)` 将 JSON 写入变量并返回错误；`&input` 让它修改原变量。JSON 可解码不代表业务数据有效，例如 `{}` 仍需检查名称。
+
+成功时先设置 `Content-Type`，再调用 `response.WriteHeader(http.StatusCreated)` 写入 201，最后编码项目响应。写入状态码后无法可靠地改成另一个状态码，编码失败应记录错误。当前创建流程生成随机 ID；`Store.Add` 在同一把写锁内检查 ID 后添加，重复时返回错误，尚不自动重试。
+
+### `httptest` 如何模拟请求？
+
+```go
+requestBody := `{"name":"商城"}`
+request := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader(requestBody))
+response := httptest.NewRecorder()
+handler.ServeHTTP(response, request)
+```
+
+`NewRequest` 的参数是方法、路径、请求体；第三个参数要求可读取的数据来源 `io.Reader`，所以用 `strings.NewReader` 包装 JSON 文本。也可将 Go 数据用 `json.Marshal` 编码后通过 `bytes.NewReader` 读取。`NewRecorder` 返回响应记录器；`ServeHTTP` 执行处理函数，不需要启动服务器。之后用 `response.Code`、`response.Body.Bytes()` 检查结果。
+
+`json.Unmarshal(response.Body.Bytes(), &createdProject)` 将响应 JSON 解码到变量，并返回错误。当前测试检查创建响应的状态、字段和 Store 内容；下一步验证无效名称返回 400 且不添加项目。测试应关注实际重要行为，不需要对每个简单字段都机械新增一份测试。
