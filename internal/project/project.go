@@ -10,6 +10,7 @@ type Project struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	Path        string `json:"path,omitempty"`
 }
 
 // Validate 检查项目名称；通过返回 nil，否则返回错误。

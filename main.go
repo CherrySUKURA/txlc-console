@@ -1,23 +1,49 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"time"
 
+	"github.com/CherrySUKURA/txlc-console/internal/database"
 	"github.com/CherrySUKURA/txlc-console/internal/project"
 )
 
 type createProjectRequest struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	Path        string `json:"path,omitempty"`
 }
 
 func main() {
+	dsn, isSet := os.LookupEnv("TXLC_MYSQL_DSN")
+
+	if !isSet || dsn == "" {
+		fmt.Println("请先设置 TXLC_MYSQL_DSN")
+		return
+	}
+
+	// 启动时最多等待 5 秒检查数据库连接；检查结束后取消上下文。
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	db, err := database.OpenMySQL(ctx, dsn)
+	cancel()
+
+	if err != nil {
+		fmt.Println("连接数据库失败：", err)
+		return
+	}
+
+	// 程序结束时释放数据库连接资源。
+	defer db.Close()
+
+	fmt.Println("数据库连接成功")
 
 	// 创建共享的内存项目列表；只创建一次，重启程序后其中的数据会消失。
 	projectStore := &project.Store{}
@@ -102,6 +128,32 @@ func projectHandler(projectStore *project.Store) http.HandlerFunc {
 
 			// 名称校验通过后，给候选项目分配后端生成的 ID。
 			candidateProject.ID = generatedID
+
+			// 工作目录必须是后端所在机器上的绝对路径。
+			if !filepath.IsAbs(input.Path) {
+				http.Error(response, "项目路径必须是绝对路径", http.StatusBadRequest)
+				return
+			}
+
+			// 先处理查询错误；只有查询成功后才能检查是否为目录。
+			fileInfo, err := os.Stat(input.Path)
+
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					http.Error(response, "项目路径不存在", http.StatusBadRequest)
+					return
+				}
+				fmt.Println("检查项目路径失败：", err)
+				http.Error(response, "检查项目路径失败", http.StatusInternalServerError)
+				return
+			}
+
+			if !fileInfo.IsDir() {
+				http.Error(response, "项目路径必须是目录", http.StatusBadRequest)
+				return
+			}
+
+			candidateProject.Path = input.Path
 
 			err = projectStore.Add(candidateProject)
 

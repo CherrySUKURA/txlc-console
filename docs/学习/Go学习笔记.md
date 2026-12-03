@@ -475,3 +475,23 @@ handler.ServeHTTP(response, request)
 `NewRequest` 的参数是方法、路径、请求体；第三个参数要求可读取的数据来源 `io.Reader`，所以用 `strings.NewReader` 包装 JSON 文本。也可将 Go 数据用 `json.Marshal` 编码后通过 `bytes.NewReader` 读取。`NewRecorder` 返回响应记录器；`ServeHTTP` 执行处理函数，不需要启动服务器。之后用 `response.Code`、`response.Body.Bytes()` 检查结果。
 
 `json.Unmarshal(response.Body.Bytes(), &createdProject)` 将响应 JSON 解码到变量，并返回错误。当前测试检查创建响应的状态、字段和 Store 内容；下一步验证无效名称返回 400 且不添加项目。测试应关注实际重要行为，不需要对每个简单字段都机械新增一份测试。
+
+## 12. MySQL 连接、路径检查和上下文
+
+### 检查项目目录
+
+`filepath.IsAbs(path)` 检查路径是否是当前系统上的绝对路径，不会检查它是否存在。`os.Stat(path)` 查询实际路径，返回文件信息和错误；`errors.Is(err, os.ErrNotExist)` 可识别不存在的路径。只有 `err == nil` 时才调用 `fileInfo.IsDir()`，判断它是不是目录。权限等其他系统错误应单独处理。
+
+### Go 如何连接 MySQL
+
+`database/sql` 是 Go 的数据库操作接口；MySQL 驱动通过空白导入 `_ "github.com/go-sql-driver/mysql"` 注册。`sql.Open("mysql", dsn)` 返回数据库对象和错误，但成功不代表已连接；`db.PingContext(ctx)` 实际检查连接并返回错误。检查失败需要关闭数据库对象，成功后由调用方在程序结束时关闭。
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+db, err := database.OpenMySQL(ctx, dsn)
+cancel()
+```
+
+`ctx` 用于传递超时或取消信号；`WithTimeout` 返回上下文和取消函数。只有支持并处理上下文的操作才会响应信号，普通函数不会自动停止。
+
+当前程序从 `TXLC_MYSQL_DSN` 环境变量读取数据库连接信息，其中包含密码，不能提交或打印。Go 不会自动读取 `.env`；可提交配置示例与不提交的本地配置具体如何组织，后续仍需设计。已连接 MySQL 不等于项目已持久保存：当前 Store 仍在内存中。

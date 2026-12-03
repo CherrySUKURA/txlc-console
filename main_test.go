@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -37,9 +38,19 @@ func TestProjectHandlerPost(t *testing.T) {
 
 	handler := projectHandler(&projectStore)
 
+	projectPath := t.TempDir()
+
 	// 构造请求并记录响应，无须启动真实服务器。
-	requestBody := `{"name": "商城", "description": "在线商城项目"}`
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader(requestBody))
+	requestBody, err := json.Marshal(createProjectRequest{
+		Name:        "商城",
+		Description: "在线商城项目",
+		Path:        projectPath,
+	})
+	if err != nil {
+		t.Fatalf("序列化请求体失败：%v", err)
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/projects", bytes.NewReader(requestBody))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 
@@ -49,7 +60,7 @@ func TestProjectHandlerPost(t *testing.T) {
 
 	// 将响应 JSON 解码为项目，再检查返回的数据。
 	var createdProject project.Project
-	err := json.Unmarshal(response.Body.Bytes(), &createdProject)
+	err = json.Unmarshal(response.Body.Bytes(), &createdProject)
 
 	if err != nil {
 		t.Fatalf("解析响应体失败：%v", err)
@@ -76,5 +87,9 @@ func TestProjectHandlerPost(t *testing.T) {
 
 	if projects[0].ID != createdProject.ID {
 		t.Errorf("存储的项目 ID 不正确，实际为 %q", projects[0].ID)
+	}
+
+	if projects[0].Path != projectPath {
+		t.Errorf("存储的项目路径不正确，实际为 %q", projects[0].Path)
 	}
 }
