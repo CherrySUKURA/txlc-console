@@ -79,7 +79,11 @@ func TestProjectHandlerPost(t *testing.T) {
 	}
 
 	// 检查成功响应对应的项目确实加入了存放处。
-	projects := projectStore.List()
+	projects, err := projectStore.List(request.Context())
+
+	if err != nil {
+		t.Fatalf("获取列表失败: %v", err)
+	}
 
 	if len(projects) != 1 {
 		t.Fatalf("项目数量应为1，实际为 %d", len(projects))

@@ -1,6 +1,10 @@
 package project
 
-import "testing"
+import (
+	"context"
+	"testing"
+	"time"
+)
 
 // TestStoreAddAndList 检查添加的项目能否从列表读取。
 func TestStoreAddAndList(t *testing.T) {
@@ -10,14 +14,15 @@ func TestStoreAddAndList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("创建项目不应失败：%v", err)
 	}
-
-	err = store.Add(newProject)
+	var ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err = store.Add(ctx, newProject)
 
 	if err != nil {
 		t.Fatalf("添加项目不应失败：%v", err)
 	}
 
-	projects := store.List()
+	projects, err := store.List(ctx)
 
 	if len(projects) != 1 {
 		t.Fatalf("项目数量应为1，史记为 %d", len(projects))
@@ -37,19 +42,22 @@ func TestStoreAddDuplicateID(t *testing.T) {
 		t.Fatalf("创建项目不应失败：%v", err)
 	}
 
-	err = store.Add(newProject)
+	var ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err = store.Add(ctx, newProject)
 
 	if err != nil {
 		t.Fatalf("添加项目不应失败：%v", err)
 	}
 
-	err = store.Add(newProject)
+	err = store.Add(ctx, newProject)
 
 	if err == nil {
 		t.Fatal("添加重复项目 ID 应失败")
 	}
 
-	list := store.List()
+	list, err := store.List(ctx)
 
 	if len(list) != 1 {
 		t.Fatalf("项目数量应为1，史记为 %d", len(list))

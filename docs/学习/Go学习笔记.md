@@ -58,7 +58,7 @@ import "github.com/CherrySUKURA/txlc-console/internal/project"
 
 `fmt`、`net/http`、`encoding/json` 等是 Go 标准库，属于 Go 工具链；当前项目使用它们不需要手工在 `go.mod` 里添加第三方依赖。
 
-将来如果使用第三方模块，`go.mod` 可能出现 `require`，记录依赖模块及版本；`go.sum` 可能出现，用来保存下载模块内容的校验信息。**它不是项目配置文件，也不是保存业务数据的地方。** 我们现在还没有为项目选择第三方存储依赖，不需要手动创建或填写它。
+`go.mod` 的 `require` 记录第三方模块及版本；`go.sum` 保存模块内容的校验信息。当前项目已引入 MySQL 驱动。它们不是项目配置文件，也不是保存业务数据的地方。
 
 ## 2. 包与文件放在哪里？
 
@@ -150,8 +150,8 @@ func main() {
 
 ```go
 store := &project.Store{} // 创建 Store，并取得指向它的指针
-store.Add(createdProject)
-projects := store.List()
+err := store.Add(ctx, createdProject) // 实际使用时检查 err
+projects, err := store.List(ctx) // 实际使用时检查 err
 ```
 
 `Add` 的接收者是 `*Store`：添加项目需要更新**原来的 Store**。`append(原切片, 新元素)` 返回追加后的切片，因此代码将返回值重新赋给 `store.projects`。
@@ -412,7 +412,7 @@ curl.exe -i -X PUT http://127.0.0.1:18001/api/v1/projects
 
 ```go
 store := &project.Store{}      // {} 创建 Store 结构体值；& 取得其指针
-items := store.List()          // () 调用方法
+items, err := store.List(ctx)  // () 调用方法，实际使用时检查 err
 names := []string{"商城", "博客"} // []string 是切片类型，{} 内是初始元素
 first := names[0]              // [0] 按位置读取第一个元素
 ```
@@ -495,3 +495,47 @@ cancel()
 `ctx` 用于传递超时或取消信号；`WithTimeout` 返回上下文和取消函数。只有支持并处理上下文的操作才会响应信号，普通函数不会自动停止。
 
 当前程序从 `TXLC_MYSQL_DSN` 环境变量读取数据库连接信息，其中包含密码，不能提交或打印。Go 不会自动读取 `.env`；可提交配置示例与不提交的本地配置具体如何组织，后续仍需设计。已连接 MySQL 不等于项目已持久保存：当前 Store 仍在内存中。
+
+## 13. 接口、上下文与数据库并发
+
+### 接口规定能力，不限定实现
+
+下面是独立示例，说明接口的用途；它不需要写入项目源码：
+
+```go
+type Sender interface {
+    Send(message string) error
+}
+
+type EmailSender struct{}
+func (sender EmailSender) Send(message string) error {
+    fmt.Println("邮件：", message)
+    return nil
+}
+
+type SMSSender struct{}
+func (sender SMSSender) Send(message string) error {
+    fmt.Println("短信：", message)
+    return nil
+}
+
+func SendWelcome(sender Sender) error {
+    return sender.Send("欢迎注册")
+}
+
+// 调用时选择实现：SendWelcome(EmailSender{}) 或 SendWelcome(SMSSender{})
+```
+
+`Sender` 要求方法名、参数类型和返回值类型匹配；两种 `Send` 内部的实现可以不同。Go 不需要显式声明 `implements`。通过 `Sender` 类型的参数只能直接调用它声明的方法，原对象的其他方法并未消失。类似 TypeScript 也可以用接口描述方法；Go 里描述数据字段通常用 `struct`。
+
+当前项目计划让处理器依赖项目存储接口：运行时使用 MySQL，现有测试使用内存版。接口尚未编写和接入；只有一种实现时也可以直接使用具体类型，不必为了接口而接口。
+
+### 请求上下文和错误响应
+
+`request.Context()` 无参数，返回当前请求的上下文；传给 `Add`、`List`，将来数据库操作可以收到请求取消信号。启动时使用的五秒超时上下文只用于检查数据库连接，不能一直供后续请求使用。测试也可以使用 `context.Background()` 创建基础上下文。
+
+查询失败时，在写响应前用 `http.Error(response, "获取项目列表失败", http.StatusInternalServerError)` 返回 500，再用 `return` 结束处理；终端记录具体 `err`，客户端接收通用提示。若只打印并返回，客户端可能收到默认的 200。编码响应时写入可能已经开始，无法可靠改成 500，因此记录编码错误。
+
+### 内存锁与数据库锁
+
+内存版用 `sync.RWMutex` 保护同一个 Go 进程里的共享切片。MySQL 版的 `*sql.DB` 支持并发使用，InnoDB 管理数据库并发；当前单条插入和查询不需要再加 Go 读写锁。`project.id` 的主键约束保证重复 ID 不能同时成功插入；发生冲突仍需处理数据库错误。多步业务以后可能需要事务、约束或数据库锁，不能假设数据库自动满足所有业务规则。

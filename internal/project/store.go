@@ -1,6 +1,7 @@
 package project
 
 import (
+	"context"
 	"errors"
 	"sync"
 )
@@ -13,7 +14,7 @@ type Store struct {
 }
 
 // Add 将项目加入内存列表；ID 为空或已存在时返回错误，名称由调用方校验。
-func (store *Store) Add(newProject Project) error {
+func (store *Store) Add(ctx context.Context, newProject Project) error {
 	// 写锁独占访问；defer 确保函数结束时释放锁。
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
@@ -33,7 +34,7 @@ func (store *Store) Add(newProject Project) error {
 }
 
 // List 返回项目切片的副本，调用方修改结果不会直接修改内部列表。
-func (store *Store) List() []Project {
+func (store *Store) List(ctx context.Context) ([]Project, error) {
 	// 多个读取可以同时持有读锁；写入时读取会等待。
 	store.mutex.RLock()
 	defer store.mutex.RUnlock()
@@ -41,5 +42,5 @@ func (store *Store) List() []Project {
 	// make 创建同样长度的新切片；copy 将元素复制过去。
 	projects := make([]Project, len(store.projects))
 	copy(projects, store.projects)
-	return projects
+	return projects, nil
 }

@@ -33,7 +33,7 @@ func main() {
 	// 启动时最多等待 5 秒检查数据库连接；检查结束后取消上下文。
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	db, err := database.OpenMySQL(ctx, dsn)
-	cancel()
+	defer cancel()
 
 	if err != nil {
 		fmt.Println("连接数据库失败：", err)
@@ -155,11 +155,11 @@ func projectHandler(projectStore *project.Store) http.HandlerFunc {
 
 			candidateProject.Path = input.Path
 
-			err = projectStore.Add(candidateProject)
+			err = projectStore.Add(request.Context(), candidateProject)
 
 			if err != nil {
 				fmt.Println("添加项目失败：", err)
-				http.Error(response, err.Error(), http.StatusInternalServerError)
+				http.Error(response, "添加项目失败！", http.StatusInternalServerError)
 				return
 			}
 
@@ -182,7 +182,14 @@ func projectHandler(projectStore *project.Store) http.HandlerFunc {
 			return
 		}
 
-		projects := projectStore.List()
+		projects, err := projectStore.List(request.Context())
+
+		if err != nil {
+			fmt.Println("列表获取失败:", err)
+			http.Error(response, "列表获取失败", http.StatusInternalServerError)
+			return
+		}
+
 		response.Header().Set("Content-Type", "application/json")
 
 		if err := json.NewEncoder(response).Encode(projects); err != nil {
