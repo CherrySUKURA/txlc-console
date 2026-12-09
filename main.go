@@ -22,6 +22,12 @@ type createProjectRequest struct {
 	Path        string `json:"path,omitempty"`
 }
 
+// projectStorage 声明处理项目请求所需的存储操作。
+type projectStorage interface {
+	Add(context.Context, project.Project) error
+	List(context.Context) ([]project.Project, error)
+}
+
 func main() {
 	dsn, isSet := os.LookupEnv("TXLC_MYSQL_DSN")
 
@@ -45,8 +51,8 @@ func main() {
 
 	fmt.Println("数据库连接成功")
 
-	// 创建共享的内存项目列表；只创建一次，重启程序后其中的数据会消失。
-	projectStore := &project.Store{}
+	// 使用已连接的数据库创建项目存储，供后续请求共享。
+	projectStore := project.NewMySQLStore(db)
 
 	// Now 返回当前时间；后续请求用它计算程序运行时间。
 	startedAt := time.Now()
@@ -83,7 +89,7 @@ func main() {
 		}
 	})
 
-	// 项目接口使用内存 Store；创建的项目在服务重启后会消失。
+	// 将项目存储交给处理器，处理器通过接口调用添加和查询方法。
 	http.HandleFunc("/api/v1/projects", projectHandler(projectStore))
 
 	// ListenAndServe 启动本机 HTTP 服务；nil 表示使用上面注册的默认处理器。
@@ -93,7 +99,7 @@ func main() {
 }
 
 // projectHandler 返回使用同一个项目存放处的 HTTP 处理函数。
-func projectHandler(projectStore *project.Store) http.HandlerFunc {
+func projectHandler(projectStore projectStorage) http.HandlerFunc {
 	return func(response http.ResponseWriter, request *http.Request) {
 		if request.Method == http.MethodPost {
 			var input createProjectRequest
