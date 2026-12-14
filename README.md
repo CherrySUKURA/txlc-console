@@ -24,17 +24,22 @@ TXLC Console 是一个正在开发中的**全栈 Agent 工程与项目工作台*
 
 ## 当前进度
 
-- 已实现控制台健康检查接口 `GET /api/v1/health`。
-- 已建立初步的项目模型、名称校验和内存项目列表。
-- 已实现项目接口 `GET /api/v1/projects` 和 `POST /api/v1/projects`，支持读取和创建内存中的项目；接口仍在开发和测试中。
-- 启动时会检查 MySQL 连接；项目数据目前仍只存在内存中，程序重启后会消失，尚未写入数据库。
-- 目前没有可用的前端界面，服务默认只监听本机 `127.0.0.1:18001`。
+后端使用 MySQL 保存项目，重启服务后仍能查询。当前只监听本机 `127.0.0.1:18001`，尚无前端界面。
+
+| 请求 | 功能 |
+|---|---|
+| `GET /api/v1/health` | 查看控制台状态和运行时长 |
+| `POST /api/v1/projects` | 提交 `name`、`description` 和 `path`，成功返回 201 和新项目。`path` 必须是后端所在机器上已存在的目录绝对路径 |
+| `GET /api/v1/projects` | 返回项目数组，表中没有记录时返回 `[]` |
+| `GET /api/v1/getProject?id=项目ID` | 按 ID 返回单个项目。缺少 ID 或 ID 为空返回 400，项目不存在返回 404 |
 
 ## 本地运行
 
 需要安装满足 [go.mod](go.mod) 中声明版本要求的 Go，并准备可连接的 MySQL 数据库。当前模块声明 `go 1.27.4`；可先运行 `go version` 检查本机环境。
 
-启动前，在运行后端的环境中设置 `TXLC_MYSQL_DSN`，格式为 `用户名:密码@tcp(主机:端口)/数据库名`。请使用自己的连接信息，不要把包含密码的 DSN 提交到仓库或打印到日志。程序目前只验证数据库连接，尚不读写项目表。
+启动前，在运行后端的终端设置 `TXLC_MYSQL_DSN`，格式为 `用户名:密码@tcp(主机:端口)/数据库名`。请使用自己的连接信息，不要把包含密码的 DSN 提交到仓库或打印到日志。
+
+程序启动时会检查数据库连接。目前尚无自动迁移，使用项目接口前需在目标库中准备好 `project` 表。开发库使用 `id CHAR(32) PRIMARY KEY`、`name VARCHAR(255) NOT NULL`、`description TEXT NOT NULL` 和 `path TEXT NOT NULL`。
 
 在仓库根目录启动后端：
 
@@ -49,7 +54,13 @@ curl http://127.0.0.1:18001/api/v1/health
 curl http://127.0.0.1:18001/api/v1/projects
 ```
 
-启动后项目列表初始为空数组 `[]`。在 Windows PowerShell 中，如果 `curl` 被识别为其他命令，可以使用 `curl.exe`。停止服务时，在运行服务的终端按 `Ctrl+C`。
+查询详情时，从列表中复制一条记录的 `id`，替换下方的 `PROJECT_ID`。
+
+```bash
+curl "http://127.0.0.1:18001/api/v1/getProject?id=PROJECT_ID"
+```
+
+在 Windows PowerShell 中，如果 `curl` 被识别为其他命令，可以使用 `curl.exe`。停止服务时，在运行服务的终端按 `Ctrl+C`。
 
 运行测试：
 

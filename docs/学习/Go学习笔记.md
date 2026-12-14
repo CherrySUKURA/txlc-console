@@ -2,7 +2,7 @@
 
 > 结合当前项目，从基础概念到实际接口逐步整理。示例用于理解，不需要添加到现有代码。
 >
-> 当前进度：项目接口已接入 MySQL，手工验证服务重启后数据仍可读取；内存版仍供测试使用。
+> 已完成项目创建、列表和详情查询。第 14 节用一次按 ID 查询串起 HTTP、Go 接口和 MySQL，并解释为什么要判断两次错误。
 
 ## 完整示例如何运行
 
@@ -18,7 +18,7 @@ go run ./practice
 
 `go.mod` 位于项目根目录，用来描述这个 Go 模块的名称、Go 版本要求，以及引入的模块依赖。它有点像前端项目中的 `package.json`，但两者的字段和依赖管理方式并不相同。
 
-当前项目的内容是：
+当前项目的模块名和 Go 版本声明如下，依赖列表见 [go.mod](../../go.mod)。
 
 ```go
 module github.com/CherrySUKURA/txlc-console
@@ -66,6 +66,8 @@ import "github.com/CherrySUKURA/txlc-console/internal/project"
 main.go                       package main：启动程序、注册接口
 internal/project/project.go   package project：项目类型和校验
 internal/project/store.go     package project：内存存放和读取
+internal/project/mysql_store.go  package project：用 SQL 保存和查询项目
+internal/database/mysql.go    package database：打开连接池并检查 MySQL 连接
 internal/project/*_test.go    package project：对应测试
 ```
 
@@ -80,6 +82,7 @@ type Project struct {
     ID          string
     Name        string
     Description string
+    Path        string
 }
 
 shop := Project{ID: "project-001", Name: "商城"}
@@ -150,8 +153,10 @@ func main() {
 
 ```go
 store := &project.Store{} // 创建 Store，并取得指向它的指针
-err := store.Add(ctx, createdProject) // 实际使用时检查 err
-projects, err := store.List(ctx) // 实际使用时检查 err
+if err := store.Add(ctx, createdProject); err != nil {
+    return err // 假设外层函数返回 error，添加失败就直接返回
+}
+projects, err := store.List(ctx) // 先检查 err，再使用 projects
 ```
 
 `Add` 的接收者是 `*Store`：添加项目需要更新**原来的 Store**。`append(原切片, 新元素)` 返回追加后的切片，因此代码将返回值重新赋给 `store.projects`。
@@ -172,7 +177,7 @@ other[0] = "博客"
 ```go
 projects := make([]Project, len(store.projects)) // make 创建指定长度的切片
 copy(projects, store.projects)                  // copy(目标, 来源)，返回复制数量
-return projects
+return projects, nil
 ```
 
 现在 `Project` 的字段都是字符串，调用方修改副本中的名称不会影响内部列表。以后如果字段包含 map、切片或指针，还需要另行处理内部共享；这不是自动深拷贝。`Store` 含有锁，**使用后不能复制**，应通过指针使用同一个 Store。
@@ -394,7 +399,7 @@ gofmt -l internal/project             # 只列出需要格式化的文件
 
 ## 9. 当前程序怎么运行和查看？
 
-在项目根目录运行 `go run .`，保持服务运行；在另一个 PowerShell 窗口：
+先启动 MySQL，并在当前终端设置 `TXLC_MYSQL_DSN`，见 [README 本地运行](../../README.md#本地运行)。在项目根目录运行 `go run .`，保持服务运行。下面的请求可在另一个 PowerShell 窗口执行。
 
 ```powershell
 curl.exe -i http://127.0.0.1:18001/api/v1/health
@@ -428,10 +433,9 @@ first := names[0]              // [0] 按位置读取第一个元素
 ### 定义了函数，不等于功能已上线
 
 ```text
-NewProject  → 创建并校验一个内存中的 Project 值
-Store.Add   → 添加到内存列表
-GET 接口    → 读取列表
-POST 接口   → 校验输入、生成 ID、添加到内存列表并返回项目
+POST /api/v1/projects          → 校验请求、生成 ID、调用 Add，成功返回 201
+GET  /api/v1/projects          → 调用 List，返回项目数组
+GET  /api/v1/getProject?id=…   → 调用 GetByID，返回一个项目对象
 ```
 
 创建接口通过存储接口调用 `Add`，正式运行使用 MySQL，已手工验证服务重启后仍可读取数据。`Store.Add` 会检查空 ID 和重复 ID，但不负责名称校验；当前 HTTP 处理函数在添加前会校验名称，校验边界仍需进一步完善。
@@ -452,7 +456,7 @@ POST 接口   → 校验输入、生成 ID、添加到内存列表并返回项�
 
 ### 请求 JSON 与项目模型
 
-创建请求中的 `name`、`description` 通过 `createProjectRequest` 接收；`Project` 还包含由后端生成的 ID。结构体标签例如 `` `json:"name"` `` 指定 JSON 字段名；字段仍需大写才能被 JSON 包访问。
+创建请求中的 `name`、`description` 和 `path` 通过 `createProjectRequest` 接收。`Project` 还包含由后端生成的 ID。结构体标签例如 `` `json:"name"` `` 指定 JSON 字段名，字段仍需大写才能被 JSON 包访问。
 
 ```go
 var input createProjectRequest
@@ -466,13 +470,17 @@ err := json.NewDecoder(request.Body).Decode(&input)
 ### `httptest` 如何模拟请求？
 
 ```go
-requestBody := `{"name":"商城"}`
-request := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader(requestBody))
+// 在测试函数内，t.TempDir() 提供真实存在的临时目录，测试结束时自动清理。
+requestBody, err := json.Marshal(createProjectRequest{Name: "商城", Path: t.TempDir()})
+if err != nil {
+    t.Fatalf("序列化请求体失败：%v", err)
+}
+request := httptest.NewRequest(http.MethodPost, "/api/v1/projects", bytes.NewReader(requestBody))
 response := httptest.NewRecorder()
 handler.ServeHTTP(response, request)
 ```
 
-`NewRequest` 的参数是方法、路径、请求体；第三个参数要求可读取的数据来源 `io.Reader`，所以用 `strings.NewReader` 包装 JSON 文本。也可将 Go 数据用 `json.Marshal` 编码后通过 `bytes.NewReader` 读取。`NewRecorder` 返回响应记录器；`ServeHTTP` 执行处理函数，不需要启动服务器。之后用 `response.Code`、`response.Body.Bytes()` 检查结果。
+`NewRequest` 的参数是方法、路径、请求体。第三个参数要求可读取的数据来源 `io.Reader`。`json.Marshal` 将结构体编码为 JSON 字节切片并返回错误，`bytes.NewReader` 把字节切片变成可读取的请求体。如果已有 JSON 字符串，也可以用 `strings.NewReader`。`NewRecorder` 返回响应记录器，`ServeHTTP` 执行处理函数，无须启动服务器。之后用 `response.Code`、`response.Body.Bytes()` 检查结果。
 
 `json.Unmarshal(response.Body.Bytes(), &createdProject)` 将响应 JSON 解码到变量，并返回错误。当前测试检查创建响应的状态、字段和 Store 内容；下一步验证无效名称返回 400 且不添加项目。测试应关注实际重要行为，不需要对每个简单字段都机械新增一份测试。
 
@@ -532,10 +540,114 @@ func SendWelcome(sender Sender) error {
 
 ### 请求上下文和错误响应
 
-`request.Context()` 无参数，返回当前请求的上下文；传给 `Add`、`List`，将来数据库操作可以收到请求取消信号。启动时使用的五秒超时上下文只用于检查数据库连接，不能一直供后续请求使用。测试也可以使用 `context.Background()` 创建基础上下文。
+`request.Context()` 无参数，返回当前请求的上下文。处理器把它传给 `Add`、`List` 或 `GetByID`，数据库操作可以收到请求取消信号。启动时使用的五秒超时上下文只用于检查数据库连接，不能一直供后续请求使用。测试也可以使用 `context.Background()` 创建基础上下文。
 
 查询失败时，在写响应前用 `http.Error(response, "获取项目列表失败", http.StatusInternalServerError)` 返回 500，再用 `return` 结束处理；终端记录具体 `err`，客户端接收通用提示。若只打印并返回，客户端可能收到默认的 200。编码响应时写入可能已经开始，无法可靠改成 500，因此记录编码错误。
 
 ### 内存锁与数据库锁
 
 内存版用 `sync.RWMutex` 保护同一个 Go 进程里的共享切片。MySQL 版的 `*sql.DB` 支持并发使用，InnoDB 管理数据库并发；当前单条插入和查询不需要再加 Go 读写锁。`project.id` 的主键约束保证重复 ID 不能同时成功插入；发生冲突仍需处理数据库错误。多步业务以后可能需要事务、约束或数据库锁，不能假设数据库自动满足所有业务规则。
+
+## 14. 按 ID 查询项目详情
+
+假设列表中有 `001` 商城和 `002` 博客。点击博客时，前端发送 `GET /api/v1/getProject?id=002`，期望得到一个项目对象。这里为方便阅读用了短 ID，实际调试请复制列表返回的真实 ID。
+
+### 从 URL 取出 ID
+
+```go
+// 注册时传入存储对象。路径从 / 开始，查询参数不写进路由。
+http.HandleFunc("/api/v1/getProject", getProjectHandler(projectStore))
+
+// 在处理函数内读取本次请求的参数。
+params := request.URL.Query() // 返回 url.Values，底层是 map[string][]string
+projectID := params.Get("id") // 取第一个 id 的值，示例中得到 "002"
+```
+
+没有传 `id` 和传入 `?id=` 都会得到空字符串，当前接口直接返回 400。传了 ID 但库里没有对应项目，才返回 404。
+
+| 参数放在哪里 | 路由示例 | 读取方式 |
+|---|---|---|
+| 查询参数（当前实现） | `/api/v1/getProject`，请求时加 `?id=002` | `request.URL.Query().Get("id")` |
+| 路径参数（对照示例） | `/api/v1/projects/{id}`，请求时用 `/api/v1/projects/002` | `request.PathValue("id")` |
+
+### 一个接口，两种查找方式
+
+[处理器](../../main.go)接收的 `projectStorage` 接口要求 `Add`、`List` 和 `GetByID` 三个方法。查询详情时只调用第三个方法。
+
+```go
+// 第一个参数传递请求的取消信号，第二个参数指定项目。
+currentProject, err := projectStore.GetByID(request.Context(), projectID)
+```
+
+成功时返回单个项目和 `nil`。失败时返回结构体零值 `Project{}` 和错误，调用方先检查错误。这里返回的类型是结构体，不能用 `nil` 代替它。
+
+**接收者和返回值要分开看。** `func (store *Store) GetByID(...) (Project, error)` 中，`*Store` 让方法访问原来的存储及其读写锁，`Project` 则表示调用方拿到一个项目值。即使方法只读取数据，也不能把用过的锁复制一份再加锁。
+
+**内存版**在同一把读锁下逐个比较 ID。下面摘自 [Store.GetByID](../../internal/project/store.go)。
+
+```go
+// _ 忽略下标，currentProject 已经是一个完整的 Project 值。
+for _, currentProject := range store.projects {
+    if currentProject.ID == projectID {
+        return currentProject, nil // 匹配就结束整个方法
+    }
+}
+return Project{}, ErrProjectNotFound // 循环结束才知道找不到，空列表也走这里
+```
+
+查询 `002` 时，第一项 `001` 不匹配，应该继续检查下一项。把错误返回写在循环里面会提前退出。以后写修改功能时也要记住，`currentProject` 是元素副本，直接给它的 `Name` 赋值不会改变切片里的项目。
+
+**MySQL 版**把筛选交给数据库。[MySQLStore.GetByID](../../internal/project/mysql_store.go) 用主键查询，最多匹配一行。
+
+```sql
+SELECT id, name, description, path  -- 返回哪几列
+FROM project                       -- 从哪张表读
+WHERE id = ?                       -- 筛选哪一行
+```
+
+```go
+// projectID 绑定给 SQL 里的 ?。QueryRowContext 返回 *sql.Row。
+row := store.db.QueryRowContext(ctx, sqlText, projectID)
+currentProject := Project{}
+// Scan 按顺序把四列写入四个字段，并返回查询或赋值过程中的错误。
+err := row.Scan(&currentProject.ID, &currentProject.Name,
+    &currentProject.Description, &currentProject.Path)
+```
+
+`WHERE` 决定查哪一行，`SELECT` 决定拿到哪些字段。即使已经用 ID 筛选，想把 ID 也写入结果，仍要在 `SELECT` 中列出它。只查一列却向 `Scan` 传四个地址会报错。若两列都是字符串，顺序写反还可能悄悄把值放错位置。
+
+### 为什么要判断两次错误？
+
+`Scan` 知道数据库有没有返回记录。存储方法知道这次查询的对象是项目。HTTP 处理器负责决定客户端应该看到什么。
+
+```go
+// 在 MySQLStore.GetByID 中，先把“没有记录”转换为公共错误。
+if errors.Is(err, sql.ErrNoRows) {
+    return Project{}, ErrProjectNotFound
+}
+// 查询取消、连接异常等也会产生错误，保留具体原因交给调用方。
+if err != nil {
+    return Project{}, err
+}
+return currentProject, nil
+```
+
+`errors.Is(err, target)` 返回布尔值，检查当前错误或它包装的错误能否匹配目标。它不会自动把两种错误互相转换。**真正执行转换的是第一段里的 `return`。**
+
+```go
+// project 包只创建一次公共错误，内存版和 MySQL 版共用。
+var ErrProjectNotFound = errors.New("项目不存在")
+
+// 在函数里比较。每次 errors.New 都会创建一个新错误。
+err := ErrProjectNotFound
+errors.Is(err, ErrProjectNotFound)       // true
+errors.Is(err, errors.New("项目不存在")) // false，即使文字相同
+```
+
+回到 `main` 包，处理器用 `errors.Is(err, project.ErrProjectNotFound)` 判断是否返回 404。今天的临时测试发现，删掉第二个判断后，取消查询会返回空项目和 `nil`，调用方会误以为查询成功。补回判断后，调用方能够收到 `context.Canceled`。
+
+### 怎样区分两种 404？
+
+如果连已知存在的 ID 也返回 404，先看路由是否匹配，再排查数据库。今天曾把路由写成 `api/v1/getProject`，少了开头的 `/`。在 Go 的路由规则中，这会让 `api` 被当成主机名，本机请求匹配不到处理函数。
+
+直接调用 `handler.ServeHTTP` 可以测试处理逻辑。要检查请求能否到达处理函数，还需要让请求经过已注册路由的 `ServeMux`。本次临时测试覆盖了两层，详情接口各状态码见 [Task 002](../任务/002-项目模型与管理.md)。

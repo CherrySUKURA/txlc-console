@@ -13,6 +13,9 @@ type Project struct {
 	Path        string `json:"path,omitempty"`
 }
 
+// ErrProjectNotFound 表示没有找到指定项目，调用方可用 errors.Is 判断。
+var ErrProjectNotFound = errors.New("项目不存在")
+
 // Validate 检查项目名称；通过返回 nil，否则返回错误。
 func (currentProject Project) Validate() error {
 	// TrimSpace 返回去掉首尾空白的新字符串，不修改原名称。

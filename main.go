@@ -26,6 +26,7 @@ type createProjectRequest struct {
 type projectStorage interface {
 	Add(context.Context, project.Project) error
 	List(context.Context) ([]project.Project, error)
+	GetByID(context.Context, string) (project.Project, error)
 }
 
 func main() {
@@ -91,6 +92,8 @@ func main() {
 
 	// 将项目存储交给处理器，处理器通过接口调用添加和查询方法。
 	http.HandleFunc("/api/v1/projects", projectHandler(projectStore))
+
+	http.HandleFunc("/api/v1/getProject", getProjectHandler(projectStore))
 
 	// ListenAndServe 启动本机 HTTP 服务；nil 表示使用上面注册的默认处理器。
 	// 它会运行到服务停止或发生错误，然后返回错误。
@@ -201,5 +204,45 @@ func projectHandler(projectStore projectStorage) http.HandlerFunc {
 		if err := json.NewEncoder(response).Encode(projects); err != nil {
 			fmt.Println("写入项目列表响应失败：", err)
 		}
+	}
+}
+
+// getProjectHandler 在注册路由时接收项目存储，返回的处理函数在每次请求时查询单个项目。
+func getProjectHandler(projectStore projectStorage) http.HandlerFunc {
+	return func(response http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodGet {
+			response.Header().Set("Allow", http.MethodGet)
+			http.Error(response, "只支持 GET 请求", http.StatusMethodNotAllowed)
+			return
+		}
+
+		// Query 解析 URL 中的查询参数。Get("id") 在未传 id 或传入 ?id= 时都返回空字符串。
+		params := request.URL.Query()
+		id := params.Get("id")
+
+		if id == "" {
+			http.Error(response, "ID不能为空", http.StatusBadRequest)
+			return
+		}
+
+		currentProject, err := projectStore.GetByID(request.Context(), id)
+
+		// 先识别两种存储共用的“项目不存在”错误，避免把它当成服务器故障。
+		if errors.Is(err, project.ErrProjectNotFound) {
+			http.Error(response, err.Error(), http.StatusNotFound)
+			return
+		}
+
+		if err != nil {
+			http.Error(response, "获取项目失败!", http.StatusInternalServerError)
+			return
+		}
+
+		response.Header().Set("Content-Type", "application/json")
+
+		if err = json.NewEncoder(response).Encode(currentProject); err != nil {
+			fmt.Println("获取项目失败：", err)
+		}
+
 	}
 }

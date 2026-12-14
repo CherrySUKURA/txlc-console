@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"database/sql"
+	"errors"
 )
 
 // MySQLStore 使用调用方提供的数据库对象管理项目数据。
@@ -73,4 +74,29 @@ func (store *MySQLStore) List(ctx context.Context) ([]Project, error) {
 	}
 
 	return newProjects, nil
+}
+
+// GetByID 按项目 ID 查询详情。没有匹配记录时，返回空的 Project 和 ErrProjectNotFound。
+func (store *MySQLStore) GetByID(ctx context.Context, projectID string) (Project, error) {
+	sqlText := `
+		SELECT id, name, description, path FROM project WHERE id = ?
+	`
+
+	// QueryRowContext 查询单行，projectID 按位置对应 SQL 中的 ? 占位符。
+	row := store.db.QueryRowContext(ctx, sqlText, projectID)
+	currentProject := Project{}
+	// Scan 按 SELECT 的列顺序写入字段，没查到记录时返回 sql.ErrNoRows。
+	err := row.Scan(&currentProject.ID, &currentProject.Name, &currentProject.Description, &currentProject.Path)
+
+	// 把数据库的“没有记录”转换为内存版也使用的“项目不存在”错误。
+	if errors.Is(err, sql.ErrNoRows) {
+		return Project{}, ErrProjectNotFound
+	}
+
+	if err != nil {
+		return Project{}, err
+	}
+
+	return currentProject, nil
+
 }

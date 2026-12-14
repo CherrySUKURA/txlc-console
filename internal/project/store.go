@@ -44,3 +44,17 @@ func (store *Store) List(ctx context.Context) ([]Project, error) {
 	copy(projects, store.projects)
 	return projects, nil
 }
+
+// GetByID 按 ID 查找项目，找到后返回该项目的副本。
+func (store *Store) GetByID(ctx context.Context, projectID string) (Project, error) {
+	store.mutex.RLock()
+	defer store.mutex.RUnlock()
+
+	for _, currentProject := range store.projects {
+		if currentProject.ID == projectID {
+			return currentProject, nil
+		}
+	}
+	// 遍历完仍未匹配才返回错误。列表为空时也会走到这里。
+	return Project{}, ErrProjectNotFound
+}
