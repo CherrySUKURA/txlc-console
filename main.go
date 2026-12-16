@@ -27,6 +27,7 @@ type projectStorage interface {
 	Add(context.Context, project.Project) error
 	List(context.Context) ([]project.Project, error)
 	GetByID(context.Context, string) (project.Project, error)
+	Update(context.Context, project.Project) error
 }
 
 func main() {
@@ -95,6 +96,8 @@ func main() {
 
 	http.HandleFunc("/api/v1/getProject", getProjectHandler(projectStore))
 
+	http.HandleFunc("/api/v1/update", updateProjectHandler(projectStore))
+
 	// ListenAndServe 启动本机 HTTP 服务；nil 表示使用上面注册的默认处理器。
 	// 它会运行到服务停止或发生错误，然后返回错误。
 	starError := http.ListenAndServe("127.0.0.1:18001", nil)
@@ -138,27 +141,7 @@ func projectHandler(projectStore projectStorage) http.HandlerFunc {
 			// 名称校验通过后，给候选项目分配后端生成的 ID。
 			candidateProject.ID = generatedID
 
-			// 工作目录必须是后端所在机器上的绝对路径。
-			if !filepath.IsAbs(input.Path) {
-				http.Error(response, "项目路径必须是绝对路径", http.StatusBadRequest)
-				return
-			}
-
-			// 先处理查询错误；只有查询成功后才能检查是否为目录。
-			fileInfo, err := os.Stat(input.Path)
-
-			if err != nil {
-				if errors.Is(err, os.ErrNotExist) {
-					http.Error(response, "项目路径不存在", http.StatusBadRequest)
-					return
-				}
-				fmt.Println("检查项目路径失败：", err)
-				http.Error(response, "检查项目路径失败", http.StatusInternalServerError)
-				return
-			}
-
-			if !fileInfo.IsDir() {
-				http.Error(response, "项目路径必须是目录", http.StatusBadRequest)
+			if !validateProjectPath(response, input.Path) {
 				return
 			}
 
@@ -245,4 +228,88 @@ func getProjectHandler(projectStore projectStorage) http.HandlerFunc {
 		}
 
 	}
+}
+
+// updateProjectHandler 从 JSON 请求体读取项目 ID 和完整表单，按 ID 修改已有项目。
+func updateProjectHandler(projectStore projectStorage) http.HandlerFunc {
+	return func(response http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost {
+			response.Header().Set("Allow", http.MethodPost)
+			http.Error(response, "只支持Post请求", http.StatusMethodNotAllowed)
+			return
+		}
+
+		var input project.Project
+
+		// 从请求体读取 JSON；Decode 通过指针把结果写入 input。
+		err := json.NewDecoder(request.Body).Decode(&input)
+
+		if err != nil {
+			http.Error(response, "请求体不是有效项目", http.StatusBadRequest)
+			return
+		}
+
+		if input.ID == "" {
+			http.Error(response, "项目ID不能为空！", http.StatusBadRequest)
+			return
+		}
+
+		if err = input.Validate(); err != nil {
+			http.Error(response, err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		// 校验失败时已写入错误响应。这里必须结束请求，避免继续执行 Update。
+		if !validateProjectPath(response, input.Path) {
+			return
+		}
+
+		err = projectStore.Update(request.Context(), input)
+
+		if errors.Is(err, project.ErrProjectNotFound) {
+			http.Error(response, err.Error(), http.StatusNotFound)
+			return
+		}
+
+		if err != nil {
+			http.Error(response, "更新失败！", http.StatusInternalServerError)
+			return
+		}
+
+		response.Header().Set("Content-Type", "application/json")
+
+		// 当前 Update 原样保存表单字段，成功后可以直接返回 input。
+		if err := json.NewEncoder(response).Encode(input); err != nil {
+			fmt.Println("写入更新项目响应失败!", err)
+		}
+	}
+}
+
+// validateProjectPath 检查项目路径是否指向现有目录。失败时写入错误响应并返回 false。
+func validateProjectPath(response http.ResponseWriter, projectPath string) bool {
+	// 工作目录必须是后端所在机器上的绝对路径。
+	if !filepath.IsAbs(projectPath) {
+		http.Error(response, "项目路径必须是绝对路径", http.StatusBadRequest)
+		return false
+	}
+
+	// 先处理查询错误；只有查询成功后才能检查是否为目录。
+	fileInfo, err := os.Stat(projectPath)
+
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			http.Error(response, "项目路径不存在", http.StatusBadRequest)
+			return false
+		}
+		fmt.Println("检查项目路径失败：", err)
+		http.Error(response, "检查项目路径失败", http.StatusInternalServerError)
+		return false
+	}
+
+	if !fileInfo.IsDir() {
+		http.Error(response, "项目路径必须是目录", http.StatusBadRequest)
+		return false
+	}
+
+	return true
 }

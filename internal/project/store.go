@@ -58,3 +58,19 @@ func (store *Store) GetByID(ctx context.Context, projectID string) (Project, err
 	// 遍历完仍未匹配才返回错误。列表为空时也会走到这里。
 	return Project{}, ErrProjectNotFound
 }
+
+// Update 按 ID 替换已有项目，找不到时返回 ErrProjectNotFound。
+func (store *Store) Update(ctx context.Context, updatedProject Project) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+
+	for index, currentProject := range store.projects {
+		if currentProject.ID == updatedProject.ID {
+			// currentProject 是副本，通过下标才能替换原切片中的项目。
+			store.projects[index] = updatedProject
+			return nil
+		}
+	}
+
+	return ErrProjectNotFound
+}

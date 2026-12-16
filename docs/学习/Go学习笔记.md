@@ -2,7 +2,7 @@
 
 > 结合当前项目，从基础概念到实际接口逐步整理。示例用于理解，不需要添加到现有代码。
 >
-> 已完成项目创建、列表和详情查询。第 14 节用一次按 ID 查询串起 HTTP、Go 接口和 MySQL，并解释为什么要判断两次错误。
+> 已完成项目创建、列表、详情和修改。第 14 节讲如何按 ID 查询，第 15 节讲编辑表单如何保存，以及重复保存为什么也算成功。
 
 ## 完整示例如何运行
 
@@ -572,7 +572,7 @@ projectID := params.Get("id") // 取第一个 id 的值，示例中得到 "002"
 
 ### 一个接口，两种查找方式
 
-[处理器](../../main.go)接收的 `projectStorage` 接口要求 `Add`、`List` 和 `GetByID` 三个方法。查询详情时只调用第三个方法。
+[处理器](../../main.go)接收的 `projectStorage` 接口要求 `Add`、`List`、`GetByID` 和 `Update` 四个方法。查询详情时只调用 `GetByID`。
 
 ```go
 // 第一个参数传递请求的取消信号，第二个参数指定项目。
@@ -595,7 +595,7 @@ for _, currentProject := range store.projects {
 return Project{}, ErrProjectNotFound // 循环结束才知道找不到，空列表也走这里
 ```
 
-查询 `002` 时，第一项 `001` 不匹配，应该继续检查下一项。把错误返回写在循环里面会提前退出。以后写修改功能时也要记住，`currentProject` 是元素副本，直接给它的 `Name` 赋值不会改变切片里的项目。
+查询 `002` 时，第一项 `001` 不匹配，应该继续检查下一项。把错误返回写在循环里面会提前退出。`currentProject` 是元素副本，直接给它的 `Name` 赋值不会改变切片里的项目。
 
 **MySQL 版**把筛选交给数据库。[MySQLStore.GetByID](../../internal/project/mysql_store.go) 用主键查询，最多匹配一行。
 
@@ -651,3 +651,88 @@ errors.Is(err, errors.New("项目不存在")) // false，即使文字相同
 如果连已知存在的 ID 也返回 404，先看路由是否匹配，再排查数据库。今天曾把路由写成 `api/v1/getProject`，少了开头的 `/`。在 Go 的路由规则中，这会让 `api` 被当成主机名，本机请求匹配不到处理函数。
 
 直接调用 `handler.ServeHTTP` 可以测试处理逻辑。要检查请求能否到达处理函数，还需要让请求经过已注册路由的 `ServeMux`。本次临时测试覆盖了两层，详情接口各状态码见 [Task 002](../任务/002-项目模型与管理.md)。
+
+## 15. 修改项目时，点击保存后发生了什么？
+
+### 前端提交哪些字段？
+
+假设你打开了博客项目的编辑页，想改名并清空描述。先用 `GET /api/v1/getProject?id=002` 回填表单，再向 `POST /api/v1/update` 发送完整的 JSON 请求体。示例沿用短 ID，实际调用时换成项目的真实 ID 和目录。
+
+```json
+{
+  "id": "002",
+  "name": "个人博客",
+  "description": "",
+  "path": "D:\\projects\\blog"
+}
+```
+
+**ID 用来定位记录，其余三个字段会一起保存。** 当前处理器把 JSON 解码到新建的 `project.Project` 中。省略 `description` 时，Go 的字符串零值也是 `""`，旧描述会被清空。只想改名时，要把原描述和路径一起传回来。
+
+### 校验失败后为什么要写两次 return？
+
+```go
+// validateProjectPath 内部的一个分支。response 用来写回错误，projectPath 是待检查的路径。
+if !filepath.IsAbs(projectPath) {
+    http.Error(response, "项目路径必须是绝对路径", http.StatusBadRequest)
+    return false // 只结束校验函数，把失败结果告诉调用它的人。
+}
+```
+
+```go
+// updateProjectHandler 返回的请求处理函数中
+if !validateProjectPath(response, input.Path) {
+    return // 结束本次请求处理，避免错误响应发出后仍继续写库。
+}
+err = projectStore.Update(request.Context(), input)
+```
+
+`http.Error` 负责写响应。Go 仍会继续执行后面的语句，所以创建和修改两个调用方都要检查返回值。目录还要经过第 12 节的 `os.Stat` 和 `IsDir` 检查。
+
+### 内存版为什么要拿下标？
+
+```go
+// 下面是 Store.Update 持有写锁时执行的片段。
+for index, currentProject := range store.projects {
+    if currentProject.ID == updatedProject.ID {
+        store.projects[index] = updatedProject // 将新值写回原切片的这个位置。
+        return nil
+    }
+}
+return ErrProjectNotFound
+```
+
+第二个项目对应下标 `1`。给 `currentProject` 重新赋值只会替换循环变量，写到 `store.projects[1]` 才能让后续查询读到新数据。
+
+### MySQL 更新了 0 行，为什么还要查一次？
+
+```go
+// 在 MySQLStore.Update 中，ctx 传递请求的取消信号。四个参数按问号的顺序绑定。
+sqlText := "UPDATE project SET name = ?, description = ?, path = ? WHERE id = ?"
+result, err := store.db.ExecContext(ctx, sqlText,
+    updatedProject.Name, updatedProject.Description, updatedProject.Path, updatedProject.ID)
+if err != nil {
+    return err // SQL 执行失败，不能继续使用 result。
+}
+
+// RowsAffected 不接收参数，返回受影响的行数（int64）和读取行数时的错误。
+affectedRows, err := result.RowsAffected()
+if err != nil {
+    return err
+}
+if affectedRows == 0 {
+    _, err = store.GetByID(ctx, updatedProject.ID) // 忽略项目内容，只关心查询结果。
+    return err
+}
+return nil
+```
+
+SQL 中的 `name` 是表的列名，Go 中的 `updatedProject.Name` 是字段值。两者通过第一个 `?` 对应。最后一个 `?` 接收 ID，决定修改哪一行。
+
+| 在本项目的 MySQL 默认连接设置下 | 影响行数 | 处理结果 |
+|---|---|---|
+| 第一次将“博客”改为“个人博客” | 1 | 保存成功，返回 200 |
+| 再点一次保存，内容完全相同 | 0 | 回查找到了原项目，返回 200 |
+| 提交了不存在的 ID | 0 | 回查得到 `ErrProjectNotFound`，返回 404 |
+
+**怎么确认真的保存了？** 修改接口成功时把请求中的 `input` 编码成 JSON 返回。要验证持久化，可以重启 Go 服务，再用同一个 ID 查详情，并检查另一个项目有没有被误改。

@@ -100,3 +100,37 @@ func (store *MySQLStore) GetByID(ctx context.Context, projectID string) (Project
 	return currentProject, nil
 
 }
+
+// Update 按 ID 更新已有项目的名称、描述和路径。
+func (store *MySQLStore) Update(ctx context.Context, updatedProject Project) error {
+	sqlText := `
+		UPDATE project SET Name = ?, description = ?, Path = ? WHERE ID = ?
+	`
+
+	// 参数按 SQL 中 ? 的顺序绑定，WHERE 条件中的 ID 对应最后一个参数。
+	result, err := store.db.ExecContext(
+		ctx,
+		sqlText,
+		updatedProject.Name,
+		updatedProject.Description,
+		updatedProject.Path,
+		updatedProject.ID,
+	)
+
+	if err != nil {
+		return err
+	}
+
+	affectedRows, err := result.RowsAffected()
+
+	if err != nil {
+		return err
+	}
+
+	// 默认配置下，保存相同内容也可能影响零行。再按 ID 查询，区分内容未变和项目不存在。
+	if affectedRows == 0 {
+		_, err = store.GetByID(ctx, updatedProject.ID)
+		return err
+	}
+	return nil
+}

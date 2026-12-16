@@ -32,6 +32,9 @@ TXLC Console 是一个正在开发中的**全栈 Agent 工程与项目工作台*
 | `POST /api/v1/projects` | 提交 `name`、`description` 和 `path`，成功返回 201 和新项目。`path` 必须是后端所在机器上已存在的目录绝对路径 |
 | `GET /api/v1/projects` | 返回项目数组，表中没有记录时返回 `[]` |
 | `GET /api/v1/getProject?id=项目ID` | 按 ID 返回单个项目。缺少 ID 或 ID 为空返回 400，项目不存在返回 404 |
+| `POST /api/v1/update` | 在 JSON 请求体中提交 `id`、`name`、`description` 和 `path`。成功返回 200 和修改后的项目，项目不存在返回 404 |
+
+修改时提交完整表单。先查详情，保留原项目的 `id` 和仍需使用的字段，再提交修改。**省略 `description` 会清空原描述**。创建和修改都会检查目录是否存在于运行后端的机器上。
 
 ## 本地运行
 
